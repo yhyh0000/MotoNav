@@ -48,9 +48,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: android-actions/setup-android@v3
-      - name: Install Android SDK packages
-        run: yes | sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      # ubuntu-latest already carries Android SDK 35 and build-tools 35.0.0.
+      # setup-android invokes a removed legacy SDK package on current runners.
+      - name: Verify Android SDK packages
+        run: |
+          test -f "$ANDROID_HOME/platforms/android-35/android.jar"
+          test -x "$ANDROID_HOME/build-tools/35.0.0/apksigner"
       - name: Create personal signing identity
         working-directory: android
         run: |
@@ -63,11 +66,13 @@ jobs:
           echo "APP_ID=$APP_ID" >> "$GITHUB_ENV"
       - name: Build signed personal Android APK
         working-directory: android
-        run: ./gradlew --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PpersonalApplicationId="$APP_ID" assembleRelease
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -PpersonalApplicationId="$APP_ID" assembleRelease
       - name: Verify and stage APK
         run: |
           mkdir -p output
-          apksigner verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs android/app/build/outputs/apk/release/app-release.apk
           cp android/app/build/outputs/apk/release/app-release.apk output/MotoNav-personal.apk
           printf 'Package: %s\n' "$APP_ID" > output/Application-info.txt
           sha256sum output/MotoNav-personal.apk > output/MotoNav-personal.apk.sha256
