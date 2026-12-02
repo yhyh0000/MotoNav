@@ -1919,6 +1919,17 @@ void animateCat() {
 int page = 0;                               // 0 = 导航 / 首页，1 = 天气，2 = 音乐
 unsigned long pageAt = 0;
 
+// The 1.85B has BOOT (GPIO0) and PWR. PWR is the board's hardware
+// power-latch button and must not be repurposed. BOOT is sampled only after
+// the ESP32 has completed normal startup: a short press cycles MotoNav pages.
+constexpr int BOOT_BUTTON_PIN = 0;
+constexpr uint32_t BOOT_DEBOUNCE_MS = 35;
+constexpr uint32_t BOOT_SHORT_PRESS_MAX_MS = 800;
+bool bootButtonRaw = true;
+bool bootButtonStable = true;
+uint32_t bootButtonChangedAt = 0;
+uint32_t bootButtonPressedAt = 0;
+
 // 页面顺序对应滑动位置：音乐在左，主页居中，天气在右；导航主页不显示。
 void drawPageDots() {
   if (page == 0 && inNav) return;
@@ -2707,6 +2718,42 @@ void slideCancel() {
   else if (inNav) navDirty = true;
   else { onWaitScreen = true; catForce = true; }
   needFlush = true;
+}
+
+void slideAnimate(float p0, float p1, int ms);
+
+// BOOT short press follows the same page transitions as a finger swipe.
+// It is ignored while an incoming call, pairing code, or swipe animation owns
+// the screen, so it cannot dismiss a higher priority page.
+void cyclePageFromBoot() {
+  if (callOn || pairOn || sliding || dragging) return;
+  const int target = (page + 1) % 3;
+  if (!slidePrepare(target)) {
+    page = target;
+    pageAt = millis();
+    renderPage(page);
+    needFlush = true;
+    return;
+  }
+  dragHoriz = true;
+  dragSign = target == 1 ? -1 : 1;
+  dragTarget = target;
+  slideAnimate(0, LCD_WIDTH, 210);
+  slideCommit();
+}
+
+void bootButtonTick() {
+  const bool raw = digitalRead(BOOT_BUTTON_PIN) != LOW;
+  const uint32_t now = millis();
+  if (raw != bootButtonRaw) { bootButtonRaw = raw; bootButtonChangedAt = now; }
+  if (raw == bootButtonStable || now - bootButtonChangedAt < BOOT_DEBOUNCE_MS) return;
+  bootButtonStable = raw;
+  if (!bootButtonStable) { bootButtonPressedAt = now; return; }
+  const uint32_t held = now - bootButtonPressedAt;
+  if (held >= BOOT_DEBOUNCE_MS && held <= BOOT_SHORT_PRESS_MAX_MS) {
+    Serial.printf("BOOT short press: page %d -> %d\n", page, (page + 1) % 3);
+    cyclePageFromBoot();
+  }
 }
 
 // 从 p0 顺势滑到 p1（先快后慢）；ms = 时长
@@ -8982,6 +9029,10 @@ void setup() {
   Serial.setTxTimeoutMs(0);   // 没打开串口监视器时打印不等待（v1.2 的修复）
   pinMode(LCD_BL,OUTPUT);digitalWrite(LCD_BL,LOW);
   backlightPWM=ledcAttach(LCD_BL,20000,8);
+  // GPIO0 is only used after boot completes; PWR remains hardware-owned.
+  pinMode(BOOT_BUTTON_PIN, INPUT_PULLUP);
+  bootButtonRaw = bootButtonStable = digitalRead(BOOT_BUTTON_PIN) != LOW;
+  bootButtonChangedAt = millis();
   Wire.begin(IIC_SDA, IIC_SCL);
   touchInit();                                         // v5.2 触摸屏
   batInit();                                           // v6.8 电源芯片（电量）
@@ -9129,6 +9180,7 @@ void loop() {
   if (mapNow) navDirty = true;
 
   touchPoll();                                         // v5.2 按住接听 / v5.3 滑动换页
+  bootButtonTick();                                    // 1.85B BOOT: nav → weather → music
   batPoll();                                           // v6.8 电量
   // 4. 需要时重画导航画面
   // v6.5 配对：整屏显示配对码，配好 / 失败 / 60 秒 / 断开后回到原来的画面
